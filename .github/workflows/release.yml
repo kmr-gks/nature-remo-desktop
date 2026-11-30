@@ -1,0 +1,202 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build (must already exist), e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: write # needed to create the release and upload assets
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0 # full history so release notes can diff against the previous tag
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          check-latest: true
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        # No _test.go files yet, so this passes trivially. It is wired up now
+        # so that adding tests automatically gates the release.
+        run: go test -race -count=1 ./...
+
+      - name: Resolve version
+        id: v
+        run: |
+          set -eu
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Anything with a hyphen (v1.0.0-rc1, -beta2) ships as a pre-release.
+          case "$tag" in
+            *-*) echo "prerelease=true"  >> "$GITHUB_OUTPUT" ;;
+            *)   echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Build all targets
+        run: |
+          set -eux
+          mkdir -p build/dist
+          LDFLAGS="-s -w"
+
+          # macOS: both architectures ship together so install-mac.sh can pick
+          # by `uname -m` and nobody has to know which Mac they own.
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+            go build -trimpath -ldflags "$LDFLAGS" -o build/dist/remo-panel-mac-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 \
+            go build -trimpath -ldflags "$LDFLAGS" -o build/dist/remo-panel-mac-intel .
+
+          # Windows: the console build for running by hand, and a windowsgui
+          # build for the autostart task so no console window appears.
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+            go build -trimpath -ldflags "$LDFLAGS" -o build/dist/remo-panel-windows.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+            go build -trimpath -ldflags "$LDFLAGS -H windowsgui" -o build/dist/remo-panel-windows-silent.exe .
+
+          # Linux: for an always-on box (NAS, Raspberry Pi) running the panel
+          # for the whole house. No installer script.
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags "$LDFLAGS" -o build/dist/remo-panel-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+            go build -trimpath -ldflags "$LDFLAGS" -o build/dist/remo-panel-linux-arm64 .
+
+      - name: Check each binary is built for the right platform
+        # Cheap guard against a mis-set GOOS/GOARCH shipping a Linux binary
+        # inside the macOS archive.
+        run: |
+          set -eu
+          check() {
+            got=$(file -b "build/dist/$1")
+            case "$got" in
+              *"$2"*) echo "ok   $1: $got" ;;
+              *) echo "FAIL $1: expected '$2', got '$got'" >&2; exit 1 ;;
+            esac
+          }
+          check remo-panel-mac-arm64          "Mach-O 64-bit arm64"
+          check remo-panel-mac-intel          "Mach-O 64-bit x86_64"
+          check remo-panel-windows.exe        "PE32+"
+          check remo-panel-windows-silent.exe "PE32+"
+          check remo-panel-linux-amd64        "ELF 64-bit LSB executable, x86-64"
+          check remo-panel-linux-arm64        "ELF 64-bit LSB executable, ARM aarch64"
+
+      - name: Package archives
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -eux
+          mkdir -p out
+
+          # --- macOS ---------------------------------------------------------
+          # The archive mirrors the repo layout so install-mac.sh resolves
+          # dist/ and install/ exactly as it does from a checkout.
+          stage=build/stage-macos/remo-panel
+          mkdir -p "$stage/dist" "$stage/install"
+          cp build/dist/remo-panel-mac-arm64 build/dist/remo-panel-mac-intel "$stage/dist/"
+          cp install/install-mac.sh "$stage/install/"
+          cp README.md LICENSE "$stage/"
+          chmod +x "$stage/install/install-mac.sh" "$stage/dist/"*
+          tar -C build/stage-macos -czf "out/remo-panel_${TAG}_macos.tar.gz" remo-panel
+
+          # --- Windows -------------------------------------------------------
+          stage=build/stage-windows/remo-panel
+          mkdir -p "$stage/dist" "$stage/install"
+          cp build/dist/remo-panel-windows.exe build/dist/remo-panel-windows-silent.exe "$stage/dist/"
+          cp install/install-windows.ps1 "$stage/install/"
+          cp README.md LICENSE "$stage/"
+          (cd build/stage-windows && zip -qr "$GITHUB_WORKSPACE/out/remo-panel_${TAG}_windows.zip" remo-panel)
+
+          # --- Linux ---------------------------------------------------------
+          for arch in amd64 arm64; do
+            stage="build/stage-linux-$arch/remo-panel"
+            mkdir -p "$stage"
+            cp "build/dist/remo-panel-linux-$arch" "$stage/remo-panel"
+            cp README.md LICENSE "$stage/"
+            chmod +x "$stage/remo-panel"
+            tar -C "build/stage-linux-$arch" -czf "out/remo-panel_${TAG}_linux_${arch}.tar.gz" remo-panel
+          done
+
+          # --- Checksums -----------------------------------------------------
+          # Unsigned builds, so the checksum file is how a download is verified.
+          (cd out && sha256sum ./*.tar.gz ./*.zip | sed 's#\./##' > SHA256SUMS.txt)
+          cat out/SHA256SUMS.txt
+          ls -lh out/
+
+      - name: Write release notes
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -eu
+          {
+            echo '## インストール'
+            echo
+            echo '### macOS'
+            echo '```bash'
+            echo "tar xzf remo-panel_${TAG}_macos.tar.gz"
+            echo 'cd remo-panel && ./install/install-mac.sh'
+            echo '```'
+            echo
+            echo '### Windows'
+            echo '```powershell'
+            echo "# remo-panel_${TAG}_windows.zip を展開してから"
+            echo 'cd remo-panel'
+            echo 'powershell -ExecutionPolicy Bypass -File .\install\install-windows.ps1'
+            echo '```'
+            echo
+            echo 'インストール後 http://localhost:8080/ を開き、設定からアクセストークンを登録してください。'
+            echo
+            echo '> これらのバイナリにはコード署名がありません。インストールスクリプトが'
+            echo '> macOS の隔離属性と Windows のブロックマークを自動で外します。'
+            echo '> 手動で展開した場合は警告が出ることがあります。'
+            echo
+            echo '### Linux (NAS / Raspberry Pi など)'
+            echo '```bash'
+            echo "tar xzf remo-panel_${TAG}_linux_amd64.tar.gz"
+            echo './remo-panel/remo-panel'
+            echo '```'
+            echo
+            echo '## ダウンロードの検証'
+            echo '```bash'
+            echo 'sha256sum -c SHA256SUMS.txt --ignore-missing'
+            echo '```'
+            echo
+            echo '```'
+            cat out/SHA256SUMS.txt
+            echo '```'
+          } > out/notes.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.v.outputs.tag }}
+          PRERELEASE: ${{ steps.v.outputs.prerelease }}
+        run: |
+          set -eux
+          flags=""
+          if [ "$PRERELEASE" = "true" ]; then flags="--prerelease"; fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-running a tag replaces its assets rather than failing.
+            gh release upload "$TAG" out/remo-panel_* out/SHA256SUMS.txt --clobber
+          else
+            # shellcheck disable=SC2086
+            gh release create "$TAG" out/remo-panel_* out/SHA256SUMS.txt \
+              --title "$TAG" \
+              --notes-file out/notes.md \
+              --generate-notes \
+              $flags
+          fi
