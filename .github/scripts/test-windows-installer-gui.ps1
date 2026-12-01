@@ -90,10 +90,25 @@ function Invoke-Button($w, [string] $pattern) {
     $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+# Lists everything inside the dialog, for when the expected text is missing.
+function Show-Tree($w) {
+    $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+        Write-Host ("  {0} class={1} id={2} name='{3}'" -f $_.Current.ControlType.ProgrammaticName,
+            $_.Current.ClassName, $_.Current.AutomationId, $_.Current.Name)
+    }
+}
+
 function Assert-Dialog($w, [string] $title, [string] $needle) {
     $t = $w.Current.Name
-    $body = Get-DialogText $w
+    # The window can be found before its controls exist; give them a moment.
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $body = Get-DialogText $w
+        if ($body -like "*$needle*") { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
     Write-Host "dialog [$t]: $($body -replace "`n", ' / ')"
+    if ($body -notlike "*$needle*") { Show-Tree $w }
     if ($t -ne $title) { throw "dialog title '$t', expected '$title'" }
     if ($body -notlike "*$needle*") { throw "dialog text lacks '$needle': $body" }
 }
