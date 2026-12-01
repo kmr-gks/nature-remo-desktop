@@ -17,6 +17,19 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 
+# pwsh 7's managed UI Automation has no client-side proxies for Win32
+# controls, so the MessageBox text and buttons show up as plain Panes. Find
+# them by window class (Static / Button) and press buttons with WM_COMMAND,
+# the way the dialog itself is told a button was clicked.
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class Win32 {
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}
+"@
+
 $AE = [System.Windows.Automation.AutomationElement]
 $CT = [System.Windows.Automation.ControlType]
 $Scope = [System.Windows.Automation.TreeScope]
@@ -73,21 +86,27 @@ function Wait-Closed($w, [int] $timeoutSec = 10) {
     throw 'dialog did not close'
 }
 
+function Find-ByClass($w, [string] $class) {
+    $w.FindAll($Scope::Descendants,
+        (New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, $class)))
+}
+
 function Get-DialogText($w) {
-    $texts = $w.FindAll($Scope::Descendants,
-        (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Text)))
-    ($texts | ForEach-Object { $_.Current.Name }) -join "`n"
+    (Find-ByClass $w 'Static' | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join "`n"
 }
 
 # MessageBox buttons are named by the OS language (OK / Yes / はい ...), so
 # match by pattern rather than exact text.
 function Invoke-Button($w, [string] $pattern) {
-    $buttons = $w.FindAll($Scope::Descendants,
-        (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Button)))
+    $buttons = Find-ByClass $w 'Button'
     $names = $buttons | ForEach-Object { $_.Current.Name }
     $b = $buttons | Where-Object { ($_.Current.Name -replace '&', '') -match $pattern } | Select-Object -First 1
     if (-not $b) { throw "no button matching '$pattern' (buttons: $($names -join ', '))" }
-    $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    # AutomationId of a Win32 control is its control ID (IDOK, IDYES, ...).
+    $id = [int] $b.Current.AutomationId
+    $hwnd = [IntPtr] $w.Current.NativeWindowHandle
+    if (-not [Win32]::PostMessage($hwnd, 0x0111, [IntPtr] $id, [IntPtr]::Zero)) { throw 'PostMessage failed' } # WM_COMMAND
+    Write-Host "pressed '$($b.Current.Name)' (id $id)"
 }
 
 # Lists everything inside the dialog, for when the expected text is missing.
