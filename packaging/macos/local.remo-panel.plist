@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Installed to /Library/LaunchAgents by the .pkg: a per-user agent that
+  launchd starts in every user's session at login, running as that user, so
+  each user gets their own ~/.remo-panel/config.json.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>              <string>local.remo-panel</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/remo-panel</string>
+    <string>-log</string>
+    <!-- remo-panel expands the ~ itself; launchd does not. -->
+    <string>~/Library/Logs/remo-panel.log</string>
+  </array>
+  <key>RunAtLoad</key>          <true/>
+  <key>KeepAlive</key>          <true/>
+  <key>ProcessType</key>        <string>Background</string>
+</dict>
+</plist>

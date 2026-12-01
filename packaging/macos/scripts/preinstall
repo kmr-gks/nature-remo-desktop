@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs as root before the payload is laid down. Stops a running copy so its
+# binary can be replaced, and removes the per-user install that
+# install/install-mac.sh makes (~/bin + ~/Library/LaunchAgents): it uses the
+# same launchd label, and launchd will not load two jobs with one label.
+set -u
+LABEL="local.remo-panel"
+
+user=$(stat -f%Su /dev/console 2>/dev/null || true)
+if [ -n "$user" ] && [ "$user" != "root" ] && [ "$user" != "loginwindow" ]; then
+  uid=$(id -u "$user")
+  launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
+  # bootout returns before the job is gone; wait for it (at most 5 s).
+  for _ in $(seq 25); do
+    launchctl print "gui/$uid/$LABEL" >/dev/null 2>&1 || break
+    sleep 0.2
+  done
+  home=$(dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+  if [ -n "$home" ]; then
+    rm -f "$home/Library/LaunchAgents/$LABEL.plist" "$home/bin/remo-panel"
+  fi
+fi
+exit 0

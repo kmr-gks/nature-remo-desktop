@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+  if ! getent passwd remo-panel >/dev/null; then
+    useradd --system --user-group --home-dir /var/lib/remo-panel --no-create-home \
+      --shell /usr/sbin/nologin --comment "Remo Panel" remo-panel
+  fi
+
+  # Skip inside containers and chroots without systemd running.
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if [ -n "$2" ]; then
+      # Upgrade ($2 is the old version): restart only if it was running, so
+      # a service the admin stopped stays stopped.
+      systemctl try-restart remo-panel.service
+    else
+      systemctl enable --now remo-panel.service
+      cat /usr/share/remo-panel/after-install.txt
+    fi
+  fi
+fi
+
+exit 0

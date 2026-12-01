@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Product archive definition for productbuild. hostArchitectures matters:
+  without it, Installer on Apple Silicon assumes an Intel-only package and
+  asks to install Rosetta, even though the binary inside is universal.
+  @VERSION@ is filled in by build-pkg.sh.
+-->
+<installer-gui-script minSpecVersion="2">
+  <title>Remo Panel</title>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <domains enable_localSystem="true"/>
+  <volume-check>
+    <allowed-os-versions>
+      <!-- The Go toolchain's minimum. -->
+      <os-version min="11.0"/>
+    </allowed-os-versions>
+  </volume-check>
+  <welcome file="welcome.html" mime-type="text/html"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <choices-outline>
+    <line choice="default">
+      <line choice="local.remo-panel"/>
+    </line>
+  </choices-outline>
+  <choice id="default"/>
+  <choice id="local.remo-panel" visible="false">
+    <pkg-ref id="local.remo-panel"/>
+  </choice>
+  <pkg-ref id="local.remo-panel" version="@VERSION@" onConclusion="none">component.pkg</pkg-ref>
+</installer-gui-script>

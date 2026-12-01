@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The panel ships for macOS and Windows, so it is tested on both.
+        # The panel ships for macOS, Windows and Linux, so it is tested on all.
         # Config paths and file modes are the parts that differ per OS.
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
@@ -79,43 +79,226 @@ jobs:
           fi
 
       - name: Cross-compile every release target
-        # Catches a build break on a platform nobody is developing on,
-        # before it reaches a tag.
+        # Same builds and the same platform check as release.yml, so a break
+        # on a platform nobody develops on shows up before a tag does.
+        run: |
+          set -eu
+          b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w $4" -o "bin/$3" .; }
+          check() {
+            got=$(file -b "bin/$1")
+            case "$got" in
+              *"$2"*) echo "ok   $1: $got" ;;
+              *) echo "FAIL $1: expected '$2', got '$got'" >&2; exit 1 ;;
+            esac
+          }
+          b darwin  arm64 darwin-arm64
+          b darwin  amd64 darwin-amd64
+          b windows amd64 windows-x64.exe   "-H windowsgui"
+          b windows arm64 windows-arm64.exe "-H windowsgui"
+          b linux   amd64 linux-amd64
+          b linux   arm64 linux-arm64
+          check darwin-arm64      "Mach-O 64-bit arm64"
+          check darwin-amd64      "Mach-O 64-bit x86_64"
+          check windows-x64.exe   "PE32+ executable (GUI) x86-64"
+          check windows-arm64.exe "PE32+ executable (GUI) Aarch64"
+          check linux-amd64       "ELF 64-bit LSB executable, x86-64"
+          check linux-arm64       "ELF 64-bit LSB executable, ARM aarch64"
+
+      - name: Shell scripts
+        run: |
+          shellcheck -S warning install/install-mac.sh packaging/*/*.sh \
+            packaging/linux/deb/* packaging/macos/scripts/* packaging/macos/remo-panel-uninstall
+
+  # Build each installer the way release.yml does and run it for real on
+  # x86-64 and ARM: install, check the panel answers, upgrade, uninstall.
+  linux-installer:
+    name: Linux installer (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          check-latest: true
+          cache: true
+
+      - name: Build .deb and .tar.gz
         run: |
           set -eux
-          for target in darwin/arm64 darwin/amd64 windows/amd64 linux/amd64; do
-            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 \
-              go build -o /dev/null .
-          done
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=v0.0.0-ci" -o remo-panel-bin .
+          packaging/linux/build-deb.sh v0.0.0-ci ${{ matrix.arch }} remo-panel-bin remo-panel.deb
+          packaging/linux/build-tar.sh remo-panel-bin remo-panel.tar.gz
 
-      - name: Shell script syntax
+      - name: .deb install, upgrade, remove, purge
         run: |
-          bash -n install/install-mac.sh
+          set -eux
+          up() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && return 0; sleep 0.25; done; return 1; }
+          down() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ || return 0; sleep 0.25; done; return 1; }
 
-      - name: PowerShell scripts are UTF-8 with BOM
-        # Windows PowerShell 5.1 reads a .ps1 without a BOM in the system code
-        # page: Shift-JIS on Japanese Windows. A Japanese character can then
-        # swallow the `"` after it and break the script (#9). The pwsh syntax
-        # check below cannot see this, since PowerShell 7 assumes UTF-8.
+          sudo apt-get install -y ./remo-panel.deb
+          systemctl is-active remo-panel
+          up
+          # The config holds the token: owned by the service user, mode 600.
+          test "$(sudo stat -c '%U %a' /var/lib/remo-panel/config.json)" = "remo-panel 600"
+
+          sudo dpkg -i remo-panel.deb          # upgrade in place
+          systemctl is-active remo-panel
+          up
+
+          sudo apt-get remove -y remo-panel    # keeps settings
+          down
+          sudo test -f /var/lib/remo-panel/config.json
+
+          sudo apt-get purge -y remo-panel     # removes settings and user
+          sudo test ! -e /var/lib/remo-panel
+          ! getent passwd remo-panel
+
+      - name: install-linux.sh install, reinstall, uninstall
         run: |
-          status=0
-          for f in $(git ls-files '*.ps1'); do
-            if [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" != "efbbbf" ]; then
-              echo "$f: no UTF-8 BOM. Re-save it as \"UTF-8 with BOM\"." >&2
-              status=1
-            fi
-          done
-          exit $status
+          set -eux
+          up() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && return 0; sleep 0.25; done; return 1; }
+          down() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ || return 0; sleep 0.25; done; return 1; }
 
-      - name: PowerShell script syntax
+          tar xzf remo-panel.tar.gz
+          sudo ./remo-panel/install-linux.sh
+          up
+          sudo ./remo-panel/install-linux.sh   # update while running
+          up
+          sudo ./remo-panel/install-linux.sh uninstall --purge
+          down
+          test ! -e /usr/local/bin/remo-panel
+          sudo test ! -e /var/lib/remo-panel
+
+  windows-installer:
+    name: Windows installer (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, arch: x64 }
+          - { runner: windows-11-arm, arch: arm64 }
+    defaults:
+      run:
         shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          check-latest: true
+          cache: true
+
+      - name: Build the self-installing exe
+        run: go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=v0.0.0-ci" -o remo-panel-setup.exe .
+
+      - name: Install, reinstall, uninstall
         run: |
           $ErrorActionPreference = 'Stop'
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            "install/install-windows.ps1", [ref]$null, [ref]$errors) | Out-Null
-          if ($errors -and $errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.Message }
-            exit 1
+          $dir = Join-Path $env:LOCALAPPDATA 'RemoPanel'
+          $exe = Join-Path $dir 'remo-panel.exe'
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $uninst = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoPanel'
+
+          function Invoke-Exe($path, $argList) {
+            # A GUI-subsystem exe does not block the shell; wait for its exit code.
+            $p = Start-Process -FilePath $path -ArgumentList $argList -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$path $argList exited $($p.ExitCode)" }
           }
-          Write-Host "install-windows.ps1: syntax OK"
+          function Test-Up {
+            for ($i = 0; $i -lt 40; $i++) {
+              try { Invoke-WebRequest http://127.0.0.1:8080/ -UseBasicParsing -TimeoutSec 2 | Out-Null; return $true } catch { Start-Sleep -Milliseconds 250 }
+            }
+            return $false
+          }
+
+          Invoke-Exe .\remo-panel-setup.exe @('-install', '-quiet')
+          if (-not (Test-Path $exe)) { throw "not copied to $exe" }
+          $cmd = (Get-ItemProperty $run).RemoPanel
+          if ($cmd -notlike "*remo-panel.exe*-log*") { throw "Run entry: $cmd" }
+          if ((Get-ItemProperty $uninst).DisplayVersion -ne '0.0.0-ci') { throw 'uninstall entry missing' }
+          if (-not (Test-Up)) { throw 'panel did not come up' }
+
+          # Reinstalling replaces the running copy; exactly one may be left.
+          Invoke-Exe .\remo-panel-setup.exe @('-install', '-quiet')
+          if (-not (Test-Up)) { throw 'panel did not come up after reinstall' }
+          $n = @(Get-Process remo-panel -ErrorAction SilentlyContinue).Count
+          if ($n -ne 1) { throw "$n remo-panel processes running" }
+
+          # Uninstall the way 設定 → アプリ does: through the installed exe.
+          $q = (Get-ItemProperty $uninst).QuietUninstallString
+          Write-Host "QuietUninstallString: $q"
+          Invoke-Exe $exe @('-uninstall', '-quiet')
+          Start-Sleep -Seconds 5   # the folder goes once the exe has exited
+          if (Test-Path $dir) { throw "$dir still exists" }
+          if ((Get-ItemProperty $run).PSObject.Properties.Name -contains 'RemoPanel') { throw 'Run entry left behind' }
+          if (Test-Path $uninst) { throw 'uninstall entry left behind' }
+          if (Get-Process remo-panel -ErrorAction SilentlyContinue) { throw 'still running' }
+          Write-Host 'Windows installer OK'
+
+  macos-installer:
+    name: macOS installer (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-latest, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          check-latest: true
+          cache: true
+
+      - name: Build universal .pkg
+        env:
+          STRICT_PAYLOAD: "1"
+        run: |
+          set -eux
+          for a in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -trimpath -ldflags "-s -w -X main.version=v0.0.0-ci" -o remo-panel-$a .
+          done
+          packaging/macos/build-pkg.sh v0.0.0-ci remo-panel-arm64 remo-panel-amd64 remo-panel.pkg
+          # Also leave dist/ for install-mac.sh, to test replacing its install.
+          mkdir -p dist
+          cp remo-panel-arm64 dist/remo-panel-mac-arm64
+          cp remo-panel-amd64 dist/remo-panel-mac-intel
+
+      - name: Replace an install-mac.sh install, then uninstall
+        run: |
+          set -eux
+          up() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && return 0; sleep 0.25; done; return 1; }
+          down() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ || return 0; sleep 0.25; done; return 1; }
+          echo "console user: $(stat -f%Su /dev/console)"
+
+          ./install/install-mac.sh             # the old per-user install
+          up
+
+          sudo installer -pkg remo-panel.pkg -target /
+          test ! -e ~/Library/LaunchAgents/local.remo-panel.plist   # old one replaced
+          test ! -e ~/bin/remo-panel
+          lipo -archs /usr/local/bin/remo-panel | grep -q arm64
+          lipo -archs /usr/local/bin/remo-panel | grep -q x86_64
+          /usr/local/bin/remo-panel -version
+          up || { launchctl print "gui/$(id -u)/local.remo-panel" || true; exit 1; }
+
+          sudo installer -pkg remo-panel.pkg -target /   # reinstall over itself
+          up
+
+          # The script refuses to install alongside the .pkg.
+          ! ./install/install-mac.sh
+
+          sudo remo-panel-uninstall
+          down
+          test ! -e /usr/local/bin/remo-panel
+          test ! -e /Library/LaunchAgents/local.remo-panel.plist
+          ! pkgutil --pkg-info local.remo-panel
