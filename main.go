@@ -183,6 +183,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/appliances/{id}/light", s.handleLight)
 	mux.HandleFunc("POST /api/appliances/{id}/tv", s.handleTV)
 	mux.HandleFunc("POST /api/appliances/{id}/aircon", s.handleAircon)
+	mux.HandleFunc("POST /api/appliances/{id}/power", s.handleSetPower)
 
 	mux.HandleFunc("POST /api/local/capture", s.handleLocalCapture)
 	mux.HandleFunc("POST /api/local/signals", s.handleLocalSave)
@@ -307,6 +308,9 @@ type stateResponse struct {
 	Appliances    []Appliance   `json:"appliances"`
 	LocalSignals  []LocalSignal `json:"localSignals"`
 	RateLimit     RateLimit     `json:"rateLimit"`
+	// PowerGuess is the panel's own on/off guess for TVs and learned
+	// remotes, which the API reports nothing about (see power.go).
+	PowerGuess map[string]string `json:"powerGuess"`
 	// Stale means the list could not be refreshed and is a fallback copy.
 	Stale bool   `json:"stale"`
 	Error string `json:"error,omitempty"`
@@ -320,6 +324,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		Bind:          snap.Bind,
 		HasAccessKey:  snap.AccessKey != "",
 		LocalSignals:  snap.LocalSignals,
+		PowerGuess:    snap.PowerGuess,
 	}
 	if resp.LocalSignals == nil {
 		resp.LocalSignals = []LocalSignal{}
@@ -402,11 +407,17 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSendSignal(w http.ResponseWriter, r *http.Request) {
-	if err := s.cloud.SendSignal(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if err := s.cloud.SendSignal(r.Context(), id); err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()})
+	resp := map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()}
+	if app, sig, ok := s.cloud.findSignal(id); ok {
+		resp["applianceId"] = app.ID
+		resp["power"] = s.notePower(app.ID, func(prev string) string { return signalGuess(app, sig, prev) })
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleButtonKind(w http.ResponseWriter, r *http.Request, kind string) {
@@ -417,11 +428,17 @@ func (s *Server) handleButtonKind(w http.ResponseWriter, r *http.Request, kind s
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "button が指定されていません"})
 		return
 	}
-	if err := s.cloud.SendButton(r.Context(), kind, r.PathValue("id"), body.Button); err != nil {
+	id := r.PathValue("id")
+	if err := s.cloud.SendButton(r.Context(), kind, id, body.Button); err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()})
+	resp := map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()}
+	// Preset lights report their own state; only the TV needs a guess.
+	if kind == "tv" {
+		resp["power"] = s.notePower(id, func(prev string) string { return tvGuess(body.Button, prev) })
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleLight(w http.ResponseWriter, r *http.Request) {
