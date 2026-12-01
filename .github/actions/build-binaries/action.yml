@@ -20,7 +20,10 @@ runs:
         set -eux
         mkdir -p bin
         ld="-s -w -X main.version=$VERSION"
-        b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ld ${4:-}" -o "bin/$3" .; }
+        pids=()
+        b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ld ${4:-}" -o "bin/$3" . & pids+=($!); }
+        # All six at once: each build is mostly single-threaded compiling of
+        # the standard library for its target, so they overlap well.
         b darwin  arm64 remo-panel-darwin-arm64
         b darwin  amd64 remo-panel-darwin-amd64
         # GUI subsystem: the installer talks in dialogs and the installed
@@ -29,6 +32,8 @@ runs:
         b windows arm64 remo-panel-windows-arm64.exe "-H windowsgui"
         b linux   amd64 remo-panel-linux-amd64
         b linux   arm64 remo-panel-linux-arm64
+        # Plain "wait" ignores failures; wait on each build to catch one.
+        for pid in "${pids[@]}"; do wait "$pid"; done
 
     - name: Check each binary is built for the right platform
       # Cheap guard against a mis-set GOOS/GOARCH shipping the wrong binary.
