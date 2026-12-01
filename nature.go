@@ -285,6 +285,21 @@ func (c *Cloud) findAppliance(id string) (Appliance, bool) {
 	return Appliance{}, false
 }
 
+// findSignal looks a learned signal up in the cached list, with the
+// appliance it belongs to.
+func (c *Cloud) findSignal(id string) (Appliance, Signal, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, a := range c.cache {
+		for _, sig := range a.Signals {
+			if sig.ID == id {
+				return a, sig, true
+			}
+		}
+	}
+	return Appliance{}, Signal{}, false
+}
+
 // updateCachedSettings swaps in a modified copy of the list rather than
 // editing it in place: Appliances hands the cached slice out without a lock,
 // and a handler may be encoding it to JSON at this very moment.

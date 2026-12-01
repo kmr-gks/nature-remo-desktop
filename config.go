@@ -33,6 +33,9 @@ type Settings struct {
 	// "Remo-1A2B3C.local" or "192.168.1.23". Empty disables the local fast path.
 	RemoLocalHost string        `json:"remoLocalHost"`
 	LocalSignals  []LocalSignal `json:"localSignals"`
+	// PowerGuess is "on" / "off" by appliance ID for appliances whose state
+	// the API does not report (TVs, learned remotes); see power.go.
+	PowerGuess map[string]string `json:"powerGuess,omitempty"`
 }
 
 type Config struct {
@@ -115,6 +118,10 @@ func (c *Config) Snapshot() Settings {
 	defer c.mu.Unlock()
 	cp := c.s
 	cp.LocalSignals = append([]LocalSignal(nil), c.s.LocalSignals...)
+	cp.PowerGuess = make(map[string]string, len(c.s.PowerGuess))
+	for k, v := range c.s.PowerGuess {
+		cp.PowerGuess[k] = v
+	}
 	return cp
 }
 
