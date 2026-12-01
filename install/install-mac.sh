@@ -32,6 +32,14 @@ if [ "${1:-}" = "uninstall" ]; then
   exit 0
 fi
 
+# .pkg 版は同じラベルのエージェントを /Library/LaunchAgents に置くので、
+# 両方あると launchd が片方しか読み込めません。
+if [ -f "/Library/LaunchAgents/$LABEL.plist" ]; then
+  echo ".pkg 版の Remo Panel がインストールされています。" >&2
+  echo "このスクリプトで入れ直すときは、先に sudo remo-panel-uninstall を実行してください。" >&2
+  exit 1
+fi
+
 # --- 1. アーキテクチャに合うバイナリを選ぶ -----------------------------------
 cd "$(dirname "$0")/.."
 case "$(uname -m)" in

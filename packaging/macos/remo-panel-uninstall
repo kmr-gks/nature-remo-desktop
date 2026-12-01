@@ -1,0 +1,22 @@
+#!/bin/bash
+# Removes what the Remo Panel .pkg installed. Settings (~/.remo-panel) and
+# logs are kept.
+#
+#   sudo remo-panel-uninstall
+set -u
+LABEL="local.remo-panel"
+
+if [ "$(id -u)" != 0 ]; then
+  exec sudo "$0" "$@"
+fi
+
+# The agent runs in every logged-in user's session.
+for uid in $(dscl . -list /Users UniqueID | awk '$2 >= 500 {print $2}'); do
+  launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
+done
+
+rm -f "/Library/LaunchAgents/$LABEL.plist" /usr/local/bin/remo-panel
+pkgutil --forget "$LABEL" >/dev/null 2>&1 || true
+rm -f "$0"
+
+echo "Remo Panel をアンインストールしました。設定 (~/.remo-panel) は残しています。"

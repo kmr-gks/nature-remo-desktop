@@ -1,4 +1,0 @@
-# Windows PowerShell 5.1 only reads a .ps1 as UTF-8 when it starts with a BOM;
-# without one, Japanese text breaks the script on Japanese Windows (#9).
-[*.ps1]
-charset = utf-8-bom

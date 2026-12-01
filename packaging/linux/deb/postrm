@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi
+
+# "apt remove" keeps the settings (token, learned signals); "apt purge"
+# deletes them along with the service user.
+if [ "$1" = "purge" ]; then
+  rm -rf /var/lib/remo-panel /var/lib/private/remo-panel
+  if getent passwd remo-panel >/dev/null; then
+    userdel remo-panel || true
+  fi
+fi
+
+exit 0

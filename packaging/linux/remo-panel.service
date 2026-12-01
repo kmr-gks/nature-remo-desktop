@@ -1,0 +1,32 @@
+# systemd unit shared by the .deb and install-linux.sh, which replace @BIN@
+# with where each puts the binary.
+#
+# It runs as a dedicated system user with its settings in
+# /var/lib/remo-panel/config.json, so it suits an always-on box (NAS,
+# Raspberry Pi) serving the whole house.
+[Unit]
+Description=Remo Panel (local control panel for Nature Remo)
+Documentation=https://github.com/kmr-gks/nature-remo-desktop
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=remo-panel
+Group=remo-panel
+ExecStart=@BIN@ -config /var/lib/remo-panel/config.json
+Restart=on-failure
+RestartSec=5
+
+# Creates /var/lib/remo-panel owned by remo-panel. The config holds the
+# access token, so nobody else may read it.
+StateDirectory=remo-panel
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -24,6 +24,9 @@ import (
 //go:embed web
 var webFS embed.FS
 
+// version is set at release time with -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
 type Server struct {
 	cfg   *Config
 	cloud *Cloud
@@ -39,7 +42,29 @@ func main() {
 	port := flag.Int("port", 0, "待ち受けポート（設定ファイルより優先）")
 	bind := flag.String("bind", "", "待ち受けアドレス（設定ファイルより優先）")
 	logPath := flag.String("log", "", "ログの出力先ファイル（省略時は標準エラー出力）")
+	install := flag.Bool("install", false, "このPCにインストールして自動起動を登録する（Windows）")
+	uninstall := flag.Bool("uninstall", false, "アンインストールする（Windows）")
+	quiet := flag.Bool("quiet", false, "-install / -uninstall でダイアログを出さない")
+	showVersion := flag.Bool("version", false, "バージョンを表示して終了")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("remo-panel", version)
+		return
+	}
+	// The Windows release is a single .exe that installs itself when
+	// double-clicked; see installer_windows.go.
+	switch {
+	case *uninstall:
+		os.Exit(runUninstall(*quiet))
+	case *install || launchedAsInstaller():
+		os.Exit(runInstall(*quiet))
+	}
+
+	// launchd and systemd pass arguments verbatim, so "~/Library/Logs/..."
+	// in the macOS LaunchAgent has to be expanded here.
+	*logPath = expandHome(*logPath)
+	*configPath = expandHome(*configPath)
 
 	// The Windows autostart build runs without a console, so it needs
 	// somewhere to put its output.
@@ -109,6 +134,17 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+}
+
+func expandHome(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	return filepath.Join(home, strings.TrimPrefix(p[1:], "/"))
 }
 
 func localIPv4s() []string {

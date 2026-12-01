@@ -1,0 +1,16 @@
+
+Remo Panel を起動しました（サービス名: remo-panel / ポート 8080）。
+
+  このマシンのブラウザで http://localhost:8080/ を開き、
+  右上の「設定」からアクセストークンを登録してください。
+
+  画面のないマシン（NAS / Raspberry Pi など）では、手元の PC から
+  SSH でポートを転送して開けます:
+    ssh -L 8080:localhost:8080 <ユーザー>@<このマシン>
+
+  スマホなど LAN から直接使う場合は、設定画面で待ち受けアドレスを 0.0.0.0 にし、
+  必ずアクセスキーも設定してから sudo systemctl restart remo-panel してください。
+
+  設定: /var/lib/remo-panel/config.json
+  ログ: journalctl -u remo-panel
+
