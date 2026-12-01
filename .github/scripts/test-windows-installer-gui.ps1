@@ -27,6 +27,8 @@ using System.Runtime.InteropServices;
 public static class Win32 {
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
 }
 "@
 
@@ -76,12 +78,13 @@ function Wait-Dialog($proc, [int] $timeoutSec = 60) {
 }
 
 # After a button press the window takes a moment to go; wait so the next
-# Wait-Dialog does not find the closing one again.
-function Wait-Closed($w, [int] $timeoutSec = 10) {
+# Wait-Dialog does not find the closing one again. Asks Win32 rather than
+# the element: a gone element just reads back empty instead of failing.
+function Wait-Closed([IntPtr] $hwnd, [int] $timeoutSec = 10) {
     $deadline = (Get-Date).AddSeconds($timeoutSec)
     while ((Get-Date) -lt $deadline) {
-        try { $null = $w.Current.Name; Start-Sleep -Milliseconds 100 }
-        catch [System.Windows.Automation.ElementNotAvailableException] { return }
+        if (-not [Win32]::IsWindow($hwnd)) { return }
+        Start-Sleep -Milliseconds 100
     }
     throw 'dialog did not close'
 }
@@ -104,9 +107,11 @@ function Invoke-Button($w, [string] $pattern) {
     if (-not $b) { throw "no button matching '$pattern' (buttons: $($names -join ', '))" }
     # AutomationId of a Win32 control is its control ID (IDOK, IDYES, ...).
     $id = [int] $b.Current.AutomationId
+    $name = $b.Current.Name
     $hwnd = [IntPtr] $w.Current.NativeWindowHandle
     if (-not [Win32]::PostMessage($hwnd, 0x0111, [IntPtr] $id, [IntPtr]::Zero)) { throw 'PostMessage failed' } # WM_COMMAND
-    Write-Host "pressed '$($b.Current.Name)' (id $id)"
+    Write-Host "pressed '$name' (id $id)"
+    Wait-Closed $hwnd
 }
 
 # Lists everything inside the dialog, for when the expected text is missing.
@@ -181,7 +186,6 @@ try {
     $w = Wait-Dialog $p
     Save-Shot 'uninstall-confirm-yes'
     Invoke-Button $w '^(Yes|はい)'
-    Wait-Closed $w
     $w = Wait-Dialog $p
     Save-Shot 'uninstall-done'
     Assert-Dialog $w 'Remo Panel' 'アンインストールしました'
