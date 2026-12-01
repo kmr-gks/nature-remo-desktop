@@ -29,15 +29,12 @@ func togglePower(prev string) string {
 	return powerOn
 }
 
-// tvGuess maps a preset TV button to the state after pressing it. The
-// broadcast and channel buttons switch most Japanese TVs on.
+// tvGuess maps a preset TV button to the state after pressing it. Only the
+// power button counts: some TVs (this house's FUNAI among them) ignore the
+// broadcast and channel buttons while off, so those say nothing.
 func tvGuess(button, prev string) string {
-	switch {
-	case button == "power":
+	if button == "power" {
 		return togglePower(prev)
-	case button == "input-terrestrial", button == "input-bs", button == "input-cs",
-		strings.HasPrefix(button, "ch-") && button != "ch-up" && button != "ch-down":
-		return powerOn
 	}
 	return prev
 }
@@ -48,8 +45,7 @@ var (
 	offName   = regexp.MustCompile(`(?i)^(消灯|全消灯|切|オフ|off|電源\s*(切|オフ))$`)
 	onName    = regexp.MustCompile(`(?i)(点灯|全灯|常夜灯|明るさ|明|暗|調光|調色|\d+\s*%|^on$|^電源\s*(入|オン)$)`)
 	// "オフタイマー", "おやすみ" and the like act later, not now.
-	timerName  = regexp.MustCompile(`タイマー|timer|おやすみ|sleep`)
-	tvOnSignal = regexp.MustCompile(`(?i)^(BS|CS|地デジ|地上波|地上デジタル|[0-9]{1,2})$`)
+	timerName = regexp.MustCompile(`タイマー|timer|おやすみ|sleep`)
 )
 
 // signalGuess maps a learned signal to the state after sending it.
@@ -60,16 +56,19 @@ func signalGuess(app Appliance, sig Signal, prev string) string {
 		return prev
 	case offName.MatchString(name):
 		return powerOff
+	case app.Type == "TV":
+		// As with the preset buttons, only power changes a TV's state. Go by
+		// the name alone: the Nature app gives learned TV buttons such as
+		// "BS" the power icon too.
+		if powerName.MatchString(name) {
+			return togglePower(prev)
+		}
+		return prev
 	case sig.Image == "ico_io" || powerName.MatchString(name):
 		if strings.Contains(name, "入") || strings.HasSuffix(name, "オン") {
 			return powerOn
 		}
 		return togglePower(prev)
-	case app.Type == "TV":
-		if tvOnSignal.MatchString(name) {
-			return powerOn
-		}
-		return prev
 	case onName.MatchString(name):
 		return powerOn
 	}

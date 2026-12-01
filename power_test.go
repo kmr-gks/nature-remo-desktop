@@ -15,11 +15,11 @@ func TestTVGuess(t *testing.T) {
 		{"power", "", powerOn}, // unknown counts as off
 		{"power", powerOn, powerOff},
 		{"power", powerOff, powerOn},
-		{"input-bs", powerOff, powerOn},
-		{"input-terrestrial", "", powerOn},
-		{"ch-4", powerOff, powerOn},
-		{"ch-12", powerOff, powerOn},
-		// Stepping channels or volume says nothing about power.
+		// The FUNAI TV stays off when these are pressed while off.
+		{"input-bs", powerOff, powerOff},
+		{"input-terrestrial", "", ""},
+		{"ch-4", powerOff, powerOff},
+		{"ch-4", powerOn, powerOn},
 		{"ch-up", powerOff, powerOff},
 		{"vol-up", powerOff, powerOff},
 		{"mute", powerOn, powerOn},
@@ -57,8 +57,9 @@ func TestSignalGuess(t *testing.T) {
 		{light, "電源入", "", powerOff, powerOn, ""},
 		{light, "電源入", "", powerOn, powerOn, "電源入 does not toggle"},
 		// The TV's learned buttons.
-		{tv, "BS", "ico_io", powerOff, powerOn, "not a power button despite the image"},
-		{tv, "CS", "", powerOff, powerOn, ""},
+		{tv, "BS", "ico_io", powerOff, powerOff, "not a power button despite the image"},
+		{tv, "CS", "", powerOff, powerOff, ""},
+		{tv, "電源", "ico_io", powerOff, powerOn, "a learned power button still toggles"},
 		{tv, "録画一覧", "ico_input", powerOff, powerOff, ""},
 		{tv, "リンク", "", powerOn, powerOn, ""},
 		{tv, "おやすみ", "", powerOn, powerOn, "sleep timer"},
