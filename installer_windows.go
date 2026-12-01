@@ -166,8 +166,17 @@ func removeInstallDir() error {
 	if !strings.HasPrefix(strings.ToLower(filepath.Clean(self)), strings.ToLower(filepath.Clean(dir))+`\`) {
 		return os.RemoveAll(dir)
 	}
-	cmd := exec.Command("cmd", "/C", fmt.Sprintf(`ping -n 3 127.0.0.1 >nul & rmdir /S /Q "%s"`, dir))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008}
+	// cmd.exe parses its own command line and does not understand the
+	// escaped quoting exec.Command would apply, so hand it the line verbatim.
+	// Run it from %TEMP%: a working directory inside the folder would keep
+	// rmdir from removing it.
+	cmd := exec.Command("cmd.exe")
+	cmd.Dir = os.TempDir()
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine:       fmt.Sprintf(`cmd.exe /C ping -n 3 127.0.0.1 >nul & rmdir /S /Q "%s"`, dir),
+		HideWindow:    true,
+		CreationFlags: 0x00000008, // DETACHED_PROCESS
+	}
 	return cmd.Start()
 }
 

@@ -75,18 +75,23 @@ jobs:
         run: |
           set -eu
           check() {
-            got=$(file -b "bin/$1")
-            case "$got" in
-              *"$2"*) echo "ok   $1: $got" ;;
-              *) echo "FAIL $1: expected '$2', got '$got'" >&2; exit 1 ;;
-            esac
+            # Every keyword must appear; file(1) versions order them differently.
+            f=$1; shift
+            got=$(file -b "bin/$f")
+            for want in "$@"; do
+              case "$got" in
+                *"$want"*) ;;
+                *) echo "FAIL $f: '$want' not in '$got'" >&2; exit 1 ;;
+              esac
+            done
+            echo "ok   $f: $got"
           }
-          check remo-panel-darwin-arm64       "Mach-O 64-bit arm64"
-          check remo-panel-darwin-amd64       "Mach-O 64-bit x86_64"
-          check remo-panel-windows-x64.exe    "PE32+ executable (GUI) x86-64"
-          check remo-panel-windows-arm64.exe  "PE32+ executable (GUI) Aarch64"
-          check remo-panel-linux-amd64        "ELF 64-bit LSB executable, x86-64"
-          check remo-panel-linux-arm64        "ELF 64-bit LSB executable, ARM aarch64"
+          check remo-panel-darwin-arm64       "Mach-O 64-bit" "arm64"
+          check remo-panel-darwin-amd64       "Mach-O 64-bit" "x86_64"
+          check remo-panel-windows-x64.exe    "PE32+" "(GUI)" "x86-64"
+          check remo-panel-windows-arm64.exe  "PE32+" "(GUI)" "Aarch64"
+          check remo-panel-linux-amd64        "ELF 64-bit" "x86-64"
+          check remo-panel-linux-arm64        "ELF 64-bit" "aarch64"
 
       - name: Package Windows and Linux
         env:

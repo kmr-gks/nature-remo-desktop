@@ -85,11 +85,16 @@ jobs:
           set -eu
           b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w ${4:-}" -o "bin/$3" .; }
           check() {
-            got=$(file -b "bin/$1")
-            case "$got" in
-              *"$2"*) echo "ok   $1: $got" ;;
-              *) echo "FAIL $1: expected '$2', got '$got'" >&2; exit 1 ;;
-            esac
+            # Every keyword must appear; file(1) versions order them differently.
+            f=$1; shift
+            got=$(file -b "bin/$f")
+            for want in "$@"; do
+              case "$got" in
+                *"$want"*) ;;
+                *) echo "FAIL $f: '$want' not in '$got'" >&2; exit 1 ;;
+              esac
+            done
+            echo "ok   $f: $got"
           }
           b darwin  arm64 darwin-arm64
           b darwin  amd64 darwin-amd64
@@ -97,12 +102,12 @@ jobs:
           b windows arm64 windows-arm64.exe "-H windowsgui"
           b linux   amd64 linux-amd64
           b linux   arm64 linux-arm64
-          check darwin-arm64      "Mach-O 64-bit arm64"
-          check darwin-amd64      "Mach-O 64-bit x86_64"
-          check windows-x64.exe   "PE32+ executable (GUI) x86-64"
-          check windows-arm64.exe "PE32+ executable (GUI) Aarch64"
-          check linux-amd64       "ELF 64-bit LSB executable, x86-64"
-          check linux-arm64       "ELF 64-bit LSB executable, ARM aarch64"
+          check darwin-arm64      "Mach-O 64-bit" "arm64"
+          check darwin-amd64      "Mach-O 64-bit" "x86_64"
+          check windows-x64.exe   "PE32+" "(GUI)" "x86-64"
+          check windows-arm64.exe "PE32+" "(GUI)" "Aarch64"
+          check linux-amd64       "ELF 64-bit" "x86-64"
+          check linux-arm64       "ELF 64-bit" "aarch64"
 
       - name: Shell scripts
         run: |
