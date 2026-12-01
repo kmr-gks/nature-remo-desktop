@@ -83,7 +83,7 @@ jobs:
         # on a platform nobody develops on shows up before a tag does.
         run: |
           set -eu
-          b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w $4" -o "bin/$3" .; }
+          b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w ${4:-}" -o "bin/$3" .; }
           check() {
             got=$(file -b "bin/$1")
             case "$got" in
@@ -178,6 +178,7 @@ jobs:
   windows-installer:
     name: Windows installer (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -207,8 +208,11 @@ jobs:
           $uninst = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoPanel'
 
           function Invoke-Exe($path, $argList) {
-            # A GUI-subsystem exe does not block the shell; wait for its exit code.
-            $p = Start-Process -FilePath $path -ArgumentList $argList -Wait -PassThru
+            # A GUI-subsystem exe does not block the shell, so wait for it.
+            # Not Start-Process -Wait: that also waits for child processes,
+            # and the installer leaves the server running as one.
+            $p = Start-Process -FilePath $path -ArgumentList $argList -PassThru
+            if (-not $p.WaitForExit(60000)) { throw "$path $argList timed out" }
             if ($p.ExitCode -ne 0) { throw "$path $argList exited $($p.ExitCode)" }
           }
           function Test-Up {

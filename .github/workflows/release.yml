@@ -60,7 +60,7 @@ jobs:
           set -eux
           mkdir -p bin
           ld="-s -w -X main.version=$TAG"
-          b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ld $4" -o "bin/$3" .; }
+          b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "$ld ${4:-}" -o "bin/$3" .; }
           b darwin  arm64 remo-panel-darwin-arm64
           b darwin  amd64 remo-panel-darwin-amd64
           # GUI subsystem: the installer talks in dialogs and the installed
