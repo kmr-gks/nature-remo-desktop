@@ -192,6 +192,19 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             # Re-running a tag replaces its assets rather than failing.
             gh release upload "$TAG" out/remo-panel_* out/SHA256SUMS.txt --clobber
+
+            # A release drafted by hand in the GitHub UI creates the tag that
+            # triggers this run, so it is already here, and with no body. Fill
+            # in the install notes then, but never overwrite notes someone wrote.
+            body=$(gh release view "$TAG" --json body -q .body)
+            if [ -z "$(printf '%s' "$body" | tr -d '[:space:]')" ]; then
+              # Same change list --generate-notes adds on create. Optional: an
+              # API hiccup here must not fail a release whose assets are up.
+              gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                -f tag_name="$TAG" -q .body > out/generated.md || : > out/generated.md
+              { cat out/notes.md; echo; cat out/generated.md; } > out/full-notes.md
+              gh release edit "$TAG" --notes-file out/full-notes.md
+            fi
           else
             # shellcheck disable=SC2086
             gh release create "$TAG" out/remo-panel_* out/SHA256SUMS.txt \
