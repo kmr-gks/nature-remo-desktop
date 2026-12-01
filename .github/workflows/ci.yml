@@ -92,6 +92,21 @@ jobs:
         run: |
           bash -n install/install-mac.sh
 
+      - name: PowerShell scripts are UTF-8 with BOM
+        # Windows PowerShell 5.1 reads a .ps1 without a BOM in the system code
+        # page: Shift-JIS on Japanese Windows. A Japanese character can then
+        # swallow the `"` after it and break the script (#9). The pwsh syntax
+        # check below cannot see this, since PowerShell 7 assumes UTF-8.
+        run: |
+          status=0
+          for f in $(git ls-files '*.ps1'); do
+            if [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" != "efbbbf" ]; then
+              echo "$f: no UTF-8 BOM. Re-save it as \"UTF-8 with BOM\"." >&2
+              status=1
+            fi
+          done
+          exit $status
+
       - name: PowerShell script syntax
         shell: pwsh
         run: |

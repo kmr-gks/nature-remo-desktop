@@ -1,4 +1,4 @@
-# Remo Panel — Windows セットアップ
+﻿# Remo Panel — Windows セットアップ
 #
 #   PowerShell で実行:
 #     powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
