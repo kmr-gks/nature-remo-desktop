@@ -1,9 +1,10 @@
 name: CI
 
 on:
+  # Pull requests, plus main once merged. Not every branch push: a branch with
+  # a PR would otherwise run everything twice, once per event.
   push:
-    branches: ["**"]
-    tags-ignore: ["v*"] # tags are handled by release.yml
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -11,63 +12,21 @@ permissions:
   contents: read
 
 concurrency:
-  # A new push to the same branch cancels the previous run.
+  # A new push to the same branch or PR cancels the previous run.
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        # The panel ships for macOS, Windows and Linux, so it is tested on all.
-        # Config paths and file modes are the parts that differ per OS.
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-          check-latest: true
-          cache: true
-
-      - name: go vet
-        run: go vet ./...
-
-      - name: Test
-        # The race detector is the point of this suite: single-flight
-        # coalescing and the shared appliance cache are concurrent code.
-        run: go test -race -count=1 -coverprofile=coverage.out ./...
-
-      - name: Coverage summary
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          go tool cover -func=coverage.out | tail -1
-          {
-            echo '### Coverage'
-            echo '```'
-            go tool cover -func=coverage.out | tail -1
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  lint:
-    name: Format and build matrix
+  # Everything that only needs Linux, done once: format, vet for every
+  # target, tests, and the same binaries and Linux packages a release builds.
+  # The installer jobs below test these artifacts instead of each setting up
+  # Go and building again.
+  build:
+    name: Build, vet, test (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-          check-latest: true
-          cache: true
+      - uses: ./.github/actions/setup-go
 
       - name: gofmt
         run: |
@@ -78,49 +37,87 @@ jobs:
             exit 1
           fi
 
-      - name: Cross-compile every release target
-        # Same builds and the same platform check as release.yml, so a break
-        # on a platform nobody develops on shows up before a tag does.
+      - name: go vet (every target)
+        # Platform-specific files such as installer_windows.go are only
+        # checked when vetting for that platform.
         run: |
           set -eu
-          b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w ${4:-}" -o "bin/$3" .; }
-          check() {
-            # Every keyword must appear; "A|B" accepts either. file(1)
-            # versions word it differently (e.g. Aarch64 vs ARM64 for PE).
-            f=$1; shift
-            got=$(file -b "bin/$f")
-            for want in "$@"; do
-              hit=false
-              IFS='|' read -ra alts <<< "$want"
-              for alt in "${alts[@]}"; do
-                case "$got" in *"$alt"*) hit=true ;; esac
-              done
-              $hit || { echo "FAIL $f: '$want' not in '$got'" >&2; exit 1; }
-            done
-            echo "ok   $f: $got"
-          }
-          b darwin  arm64 darwin-arm64
-          b darwin  amd64 darwin-amd64
-          b windows amd64 windows-x64.exe   "-H windowsgui"
-          b windows arm64 windows-arm64.exe "-H windowsgui"
-          b linux   amd64 linux-amd64
-          b linux   arm64 linux-arm64
-          check darwin-arm64      "Mach-O 64-bit" "arm64"
-          check darwin-amd64      "Mach-O 64-bit" "x86_64"
-          check windows-x64.exe   "PE32+" "(GUI)" "x86-64"
-          check windows-arm64.exe "PE32+" "(GUI)" "Aarch64|ARM64"
-          check linux-amd64       "ELF 64-bit" "x86-64"
-          check linux-arm64       "ELF 64-bit" "aarch64"
+          for t in darwin/arm64 windows/amd64 windows/arm64 linux/amd64; do
+            echo "vet $t"
+            GOOS=${t%/*} GOARCH=${t#*/} go vet ./...
+          done
+
+      - name: Test
+        # The race detector is the point of this suite: single-flight
+        # coalescing and the shared appliance cache are concurrent code.
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+
+      - name: Coverage summary
+        run: |
+          {
+            echo '### Coverage'
+            echo '```'
+            go tool cover -func=coverage.out | tail -1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Shell scripts
         run: |
           shellcheck -S warning install/install-mac.sh packaging/*/*.sh \
             packaging/linux/deb/* packaging/macos/scripts/* packaging/macos/remo-panel-uninstall
 
-  # Build each installer the way release.yml does and run it for real on
-  # x86-64 and ARM: install, check the panel answers, upgrade, uninstall.
+      - uses: ./.github/actions/build-binaries
+        with:
+          version: v0.0.0-ci
+
+      - name: Linux packages
+        run: |
+          set -eux
+          mkdir -p pkg
+          for a in amd64 arm64; do
+            packaging/linux/build-deb.sh v0.0.0-ci "$a" "bin/remo-panel-linux-$a" "pkg/remo-panel-linux-$a.deb"
+            packaging/linux/build-tar.sh "bin/remo-panel-linux-$a" "pkg/remo-panel-linux-$a.tar.gz"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin
+          path: bin/remo-panel-darwin-*
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: bin/remo-panel-windows-*
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: pkg/
+          retention-days: 3
+
+  # Unit tests on the other two OSes, where config paths and file modes
+  # differ. Independent of build, so it runs alongside.
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-go
+      - name: Test
+        run: go test -race -count=1 ./...
+
+  # Run each installer for real on x86-64 and ARM: install, check the panel
+  # answers, upgrade, uninstall.
   linux-installer:
     name: Linux installer (${{ matrix.arch }})
+    needs: build
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -129,33 +126,24 @@ jobs:
           - { runner: ubuntu-latest, arch: amd64 }
           - { runner: ubuntu-24.04-arm, arch: arm64 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/download-artifact@v4
         with:
-          go-version: "1.24"
-          check-latest: true
-          cache: true
-
-      - name: Build .deb and .tar.gz
-        run: |
-          set -eux
-          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=v0.0.0-ci" -o remo-panel-bin .
-          packaging/linux/build-deb.sh v0.0.0-ci ${{ matrix.arch }} remo-panel-bin remo-panel.deb
-          packaging/linux/build-tar.sh remo-panel-bin remo-panel.tar.gz
+          name: linux
 
       - name: .deb install, upgrade, remove, purge
         run: |
           set -eux
           up() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && return 0; sleep 0.25; done; return 1; }
           down() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ || return 0; sleep 0.25; done; return 1; }
+          deb="./remo-panel-linux-${{ matrix.arch }}.deb"
 
-          sudo apt-get install -y ./remo-panel.deb
+          sudo apt-get install -y "$deb"
           systemctl is-active remo-panel
           up
           # The config holds the token: owned by the service user, mode 600.
           test "$(sudo stat -c '%U %a' /var/lib/remo-panel/config.json)" = "remo-panel 600"
 
-          sudo dpkg -i remo-panel.deb          # upgrade in place
+          sudo dpkg -i "$deb"                  # upgrade in place
           systemctl is-active remo-panel
           up
 
@@ -173,7 +161,7 @@ jobs:
           up() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && return 0; sleep 0.25; done; return 1; }
           down() { for _ in $(seq 40); do curl -fsS -o /dev/null http://127.0.0.1:8080/ || return 0; sleep 0.25; done; return 1; }
 
-          tar xzf remo-panel.tar.gz
+          tar xzf "remo-panel-linux-${{ matrix.arch }}.tar.gz"
           sudo ./remo-panel/install-linux.sh
           up
           sudo ./remo-panel/install-linux.sh   # update while running
@@ -185,6 +173,7 @@ jobs:
 
   windows-installer:
     name: Windows installer (${{ matrix.arch }})
+    needs: build
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -197,89 +186,21 @@ jobs:
       run:
         shell: pwsh
     steps:
+      # Only the test scripts are needed from the repository.
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
-          check-latest: true
-          cache: true
-
-      - name: Build the self-installing exe
-        run: go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=v0.0.0-ci" -o remo-panel-setup.exe .
-
-      - name: Install, reinstall, uninstall
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:LOCALAPPDATA 'RemoPanel'
-          $exe = Join-Path $dir 'remo-panel.exe'
-          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-          $uninst = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoPanel'
-
-          function Invoke-Exe($path, $argList) {
-            # A GUI-subsystem exe does not block the shell, so wait for it.
-            # Not Start-Process -Wait: that also waits for child processes,
-            # and the installer leaves the server running as one.
-            $p = Start-Process -FilePath $path -ArgumentList $argList -PassThru
-            if (-not $p.WaitForExit(60000)) { throw "$path $argList timed out" }
-            if ($p.ExitCode -ne 0) { throw "$path $argList exited $($p.ExitCode)" }
-          }
-          function Test-Up {
-            for ($i = 0; $i -lt 40; $i++) {
-              try { Invoke-WebRequest http://127.0.0.1:8080/ -UseBasicParsing -TimeoutSec 2 | Out-Null; return $true } catch { Start-Sleep -Milliseconds 250 }
-            }
-            return $false
-          }
-
-          Invoke-Exe .\remo-panel-setup.exe @('-install', '-quiet')
-          if (-not (Test-Path $exe)) { throw "not copied to $exe" }
-          $cmd = (Get-ItemProperty $run).RemoPanel
-          if ($cmd -notlike "*remo-panel.exe*-log*") { throw "Run entry: $cmd" }
-          if ((Get-ItemProperty $uninst).DisplayVersion -ne '0.0.0-ci') { throw 'uninstall entry missing' }
-          if (-not (Test-Up)) { throw 'panel did not come up' }
-
-          # Reinstalling replaces the running copy; exactly one may be left.
-          Invoke-Exe .\remo-panel-setup.exe @('-install', '-quiet')
-          if (-not (Test-Up)) { throw 'panel did not come up after reinstall' }
-          $n = @(Get-Process remo-panel -ErrorAction SilentlyContinue).Count
-          if ($n -ne 1) { throw "$n remo-panel processes running" }
-
-          # Uninstall the way 設定 → アプリ does: through the installed exe.
-          $q = (Get-ItemProperty $uninst).QuietUninstallString
-          Write-Host "QuietUninstallString: $q"
-          Invoke-Exe $exe @('-uninstall', '-quiet')
-          Start-Sleep -Seconds 5   # the folder goes once the exe has exited
-          if (Test-Path $dir) { throw "$dir still exists" }
-          if ((Get-ItemProperty $run).PSObject.Properties.Name -contains 'RemoPanel') { throw 'Run entry left behind' }
-          if (Test-Path $uninst) { throw 'uninstall entry left behind' }
-          if (Get-Process remo-panel -ErrorAction SilentlyContinue) { throw 'still running' }
-          Write-Host 'Windows installer OK'
-
-  windows-installer-gui:
-    name: Windows installer dialogs (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: windows-latest, arch: x64 }
-          - { runner: windows-11-arm, arch: arm64 }
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v4
         with:
-          go-version: "1.24"
-          check-latest: true
-          cache: true
+          name: windows
 
-      - name: Build the self-installing exe
-        run: go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=v0.0.0-ci" -o remo-panel-setup.exe .
+      - name: Install, reinstall, uninstall (-quiet)
+        run: .github/scripts/test-windows-installer.ps1 -Setup .\remo-panel-windows-${{ matrix.arch }}.exe
 
+      # Hosted Windows runners have a logged-on desktop, so the dialogs show
+      # up and can be driven with UI Automation.
       - name: Double-click install, uninstall (No, then Yes)
-        run: .github/scripts/test-windows-installer-gui.ps1 -Setup .\remo-panel-setup.exe -Shots shots
+        run: .github/scripts/test-windows-installer-gui.ps1 -Setup .\remo-panel-windows-${{ matrix.arch }}.exe -Shots shots
 
       - name: Upload screenshots
         if: always()
@@ -291,6 +212,7 @@ jobs:
 
   macos-installer:
     name: macOS installer (${{ matrix.arch }})
+    needs: build
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -300,25 +222,22 @@ jobs:
           - { runner: macos-15-intel, arch: x86_64 }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/download-artifact@v4
         with:
-          go-version: "1.24"
-          check-latest: true
-          cache: true
+          name: darwin
+          path: bin
 
       - name: Build universal .pkg
         env:
           STRICT_PAYLOAD: "1"
         run: |
           set -eux
-          for a in arm64 amd64; do
-            CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -trimpath -ldflags "-s -w -X main.version=v0.0.0-ci" -o remo-panel-$a .
-          done
-          packaging/macos/build-pkg.sh v0.0.0-ci remo-panel-arm64 remo-panel-amd64 remo-panel.pkg
+          chmod +x bin/*
+          packaging/macos/build-pkg.sh v0.0.0-ci bin/remo-panel-darwin-arm64 bin/remo-panel-darwin-amd64 remo-panel.pkg
           # Also leave dist/ for install-mac.sh, to test replacing its install.
           mkdir -p dist
-          cp remo-panel-arm64 dist/remo-panel-mac-arm64
-          cp remo-panel-amd64 dist/remo-panel-mac-intel
+          cp bin/remo-panel-darwin-arm64 dist/remo-panel-mac-arm64
+          cp bin/remo-panel-darwin-amd64 dist/remo-panel-mac-intel
 
       - name: Replace an install-mac.sh install, then uninstall
         run: |

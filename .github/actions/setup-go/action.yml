@@ -1,0 +1,16 @@
+name: Set up Go
+description: Go toolchain with the build cache, shared by ci.yml and release.yml.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version: "1.24"
+        # Use the runner's preinstalled 1.24 instead of downloading the very
+        # latest patch release on every job.
+        check-latest: false
+        cache: true
+        # There is no go.sum (no dependencies), which setup-go keys its cache
+        # on by default; go.mod changes as rarely and works as the key.
+        cache-dependency-path: go.mod
