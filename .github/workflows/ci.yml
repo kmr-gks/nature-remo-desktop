@@ -85,14 +85,17 @@ jobs:
           set -eu
           b() { CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w ${4:-}" -o "bin/$3" .; }
           check() {
-            # Every keyword must appear; file(1) versions order them differently.
+            # Every keyword must appear; "A|B" accepts either. file(1)
+            # versions word it differently (e.g. Aarch64 vs ARM64 for PE).
             f=$1; shift
             got=$(file -b "bin/$f")
             for want in "$@"; do
-              case "$got" in
-                *"$want"*) ;;
-                *) echo "FAIL $f: '$want' not in '$got'" >&2; exit 1 ;;
-              esac
+              hit=false
+              IFS='|' read -ra alts <<< "$want"
+              for alt in "${alts[@]}"; do
+                case "$got" in *"$alt"*) hit=true ;; esac
+              done
+              $hit || { echo "FAIL $f: '$want' not in '$got'" >&2; exit 1; }
             done
             echo "ok   $f: $got"
           }
@@ -105,7 +108,7 @@ jobs:
           check darwin-arm64      "Mach-O 64-bit" "arm64"
           check darwin-amd64      "Mach-O 64-bit" "x86_64"
           check windows-x64.exe   "PE32+" "(GUI)" "x86-64"
-          check windows-arm64.exe "PE32+" "(GUI)" "Aarch64"
+          check windows-arm64.exe "PE32+" "(GUI)" "Aarch64|ARM64"
           check linux-amd64       "ELF 64-bit" "x86-64"
           check linux-arm64       "ELF 64-bit" "aarch64"
 
