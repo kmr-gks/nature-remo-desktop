@@ -28,16 +28,27 @@ remo-panel（各マシンに常駐・約10MB）
 
 ### 2. インストール
 
-**macOS**
+[Releases](https://github.com/kmr-gks/nature-remo-desktop/releases/latest) から OS に合う
+ファイルをダウンロードします。リポジトリを clone してもバイナリ（`dist/`）は入っていないので、
+ソースから使う場合は「[ソースからビルド](#ソースからビルド)」を参照してください。
+
+**macOS** — `remo-panel_<バージョン>_macos.tar.gz`（Apple Silicon / Intel 両対応）
 
 ```bash
-chmod +x install/install-mac.sh
+cd ~/Downloads
+tar xzf remo-panel_*_macos.tar.gz
+cd remo-panel
 ./install/install-mac.sh
 ```
 
-`~/bin/remo-panel` に配置し、ログイン時に自動起動する launchd エージェントを登録します。
+Safari などが自動で展開して `remo-panel` フォルダができている場合は、`tar` の行は不要です。
 
-**Windows**
+`~/bin/remo-panel` に配置し、ログイン時に自動起動する launchd エージェントを登録します。
+新しいバージョンに更新するときも、同じ手順でそのまま上書きインストールできます。
+
+**Windows** — `remo-panel_<バージョン>_windows.zip`
+
+zip を展開し、できた `remo-panel` フォルダで PowerShell を開いて実行します。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install\install-windows.ps1
@@ -46,9 +57,25 @@ powershell -ExecutionPolicy Bypass -File .\install\install-windows.ps1
 `%LOCALAPPDATA%\RemoPanel` に配置し、ログオン時に起動するタスクを登録します。
 管理者権限は不要です。
 
+**Linux**（NAS / Raspberry Pi など常時稼働の機器向け）— `remo-panel_<バージョン>_linux_<amd64|arm64>.tar.gz`
+
+```bash
+tar xzf remo-panel_*_linux_amd64.tar.gz
+./remo-panel/remo-panel
+```
+
+インストールスクリプトはないので、自動起動は systemd などで設定してください。
+
 > どちらのスクリプトも、OS がダウンロードファイルに付ける隔離属性
 > （macOS の `com.apple.quarantine` / Windows の «ブロック»）を自動で外します。
 > これを外さないと Gatekeeper や SmartScreen が実行を止めます。
+
+バイナリにはコード署名がないため、ダウンロードの検証には同じリリースの
+`SHA256SUMS.txt` を使います。
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # Linux は sha256sum -c
+```
 
 ### 3. トークンを登録
 
@@ -149,7 +176,17 @@ go build -o remo-panel .          # 自分の環境向け
 GOOS=windows GOARCH=amd64 go build -o remo-panel.exe .   # Mac から Windows 用
 ```
 
-`dist/` の各バイナリもこの方法で生成しています。
+インストールスクリプトは `dist/` のバイナリを使うので、clone したリポジトリから
+インストールする場合は先にビルドしておきます。
+
+```bash
+GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/remo-panel-mac-arm64 .
+GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/remo-panel-mac-intel .
+./install/install-mac.sh
+```
+
+リリースのバイナリは、`v*` のタグを付けると GitHub Actions（`.github/workflows/release.yml`）が
+全 OS 分をビルドして公開します。
 
 ## ブラウザをアプリ風に開く
 
