@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -24,6 +25,7 @@ var (
 	acVol    = "auto"
 	acDir    = "auto"
 	acButton = ""
+	acAt     = "2026-10-10T00:00:00Z"
 	calls    []string
 	reqCount int
 )
@@ -45,7 +47,7 @@ func appliances() string {
      "hu":{"val":51,"created_at":"2026-10-10T00:00:00Z"},
      "il":{"val":87,"created_at":"2026-10-10T00:00:00Z"}}},
   "settings":{"temp":"%s","temp_unit":"c","mode":"%s","vol":"%s","dir":"%s","dirh":"","button":"%s",
-              "updated_at":"2026-10-10T00:00:00Z"},
+              "updated_at":"%s"},
   "aircon":{"tempUnit":"c","range":{"fixedButtons":["airdir-swing","power-off"],"modes":{
      "auto":{"temp":["20","21","22","23","24","25","26"],"vol":["1","auto"],"dir":[""],"dirh":[]},
      "cool":{"temp":["20","21","22","23","24","25","26","27","28"],"vol":["auto","1","2","3"],"dir":["auto","1","2","swing"],"dirh":[]},
@@ -140,7 +142,7 @@ func appliances() string {
   "signals":[{"id":"sig-on","name":"電源","image":"ico_io"},
              {"id":"sig-sw","name":"首振り","image":"ico_fan"}],
   "model":{"id":"m4","name":"IR"}}
-]`, acTemp, acMode, acVol, acDir, acButton)
+]`, acTemp, acMode, acVol, acDir, acButton, acAt)
 }
 
 func main() {
@@ -149,6 +151,16 @@ func main() {
 	flag.Parse()
 
 	cloud := http.NewServeMux()
+	// Operates the aircon the way the Nature app would, behind the panel's
+	// back: curl 'localhost:9001/__external?button=&mode=auto&temp=24'
+	cloud.HandleFunc("/__external", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		mu.Lock()
+		acButton, acMode, acTemp = q.Get("button"), q.Get("mode"), q.Get("temp")
+		acAt = time.Now().UTC().Format(time.RFC3339)
+		mu.Unlock()
+		record("EXTERNAL aircon %s", r.URL.RawQuery)
+	})
 	cloud.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer TEST-TOKEN" {
 			record("UNAUTHORIZED %s %s", r.Method, r.URL.Path)
@@ -179,8 +191,9 @@ func main() {
 			acVol = r.PostForm.Get("air_volume")
 			acDir = r.PostForm.Get("air_direction")
 			acButton = r.PostForm.Get("button")
-			out := fmt.Sprintf(`{"temp":"%s","temp_unit":"c","mode":"%s","vol":"%s","dir":"%s","dirh":"","button":"%s","updated_at":"2026-10-10T00:00:00Z"}`,
-				acTemp, acMode, acVol, acDir, acButton)
+			acAt = time.Now().UTC().Format(time.RFC3339)
+			out := fmt.Sprintf(`{"temp":"%s","temp_unit":"c","mode":"%s","vol":"%s","dir":"%s","dirh":"","button":"%s","updated_at":"%s"}`,
+				acTemp, acMode, acVol, acDir, acButton, acAt)
 			mu.Unlock()
 			record("POST aircon_settings temp=%q mode=%q vol=%q dir=%q dirh=%q button=%q unit=%q",
 				r.PostForm.Get("temperature"), r.PostForm.Get("operation_mode"),

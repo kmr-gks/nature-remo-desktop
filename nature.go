@@ -50,6 +50,8 @@ type AirconSettings struct {
 	Dir      string `json:"dir"`
 	DirH     string `json:"dirh"`
 	Button   string `json:"button"`
+	// UpdatedAt is when these settings were last sent through Nature.
+	UpdatedAt string `json:"updated_at"`
 }
 
 type AirconRangeMode struct {
@@ -127,6 +129,8 @@ type RateLimit struct {
 type Cloud struct {
 	cfg *Config
 	hc  *http.Client
+	// onList, if set, sees every list fetched and when it was requested.
+	onList func(list []Appliance, started time.Time)
 
 	mu        sync.RWMutex
 	cache     []Appliance
@@ -261,7 +265,11 @@ func (c *Cloud) Appliances(ctx context.Context, maxAge time.Duration) ([]Applian
 
 func (c *Cloud) fetchAppliances(ctx context.Context, f *listFetch) {
 	var list []Appliance
+	started := time.Now()
 	err := c.do(ctx, http.MethodGet, "/1/appliances", nil, &list)
+	if err == nil && c.onList != nil {
+		c.onList(list, started)
+	}
 
 	c.mu.Lock()
 	if err == nil {
