@@ -31,6 +31,9 @@ type Server struct {
 	cfg   *Config
 	cloud *Cloud
 	local *LocalClient
+
+	history    *History
+	watchEvery time.Duration
 }
 
 func main() {
@@ -42,6 +45,7 @@ func main() {
 	port := flag.Int("port", 0, "待ち受けポート（設定ファイルより優先）")
 	bind := flag.String("bind", "", "待ち受けアドレス（設定ファイルより優先）")
 	logPath := flag.String("log", "", "ログの出力先ファイル（省略時は標準エラー出力）")
+	watchEvery := flag.Duration("watch", 30*time.Second, "パネル以外からの操作を確認する間隔（0 で確認しない）")
 	install := flag.Bool("install", false, "このPCにインストールして自動起動を登録する（Windows）")
 	uninstall := flag.Bool("uninstall", false, "アンインストールする（Windows）")
 	quiet := flag.Bool("quiet", false, "-install / -uninstall でダイアログを出さない")
@@ -94,7 +98,15 @@ func main() {
 	}
 	snap := cfg.Snapshot()
 
-	s := &Server{cfg: cfg, cloud: NewCloud(cfg), local: NewLocalClient(cfg)}
+	// Below 15 seconds the checks alone would use up most of the rate limit.
+	if *watchEvery > 0 && *watchEvery < 15*time.Second {
+		*watchEvery = 15 * time.Second
+	}
+	s := &Server{
+		cfg: cfg, cloud: NewCloud(cfg), local: NewLocalClient(cfg),
+		history: OpenHistory(filepath.Dir(cfg.Path())), watchEvery: *watchEvery,
+	}
+	s.cloud.onList = s.history.Observe
 
 	addr := net.JoinHostPort(snap.Bind, strconv.Itoa(snap.Port))
 	srv := &http.Server{
@@ -126,6 +138,10 @@ func main() {
 			log.Fatalf("サーバが停止しました: %v", err)
 		}
 	}()
+
+	if *watchEvery > 0 {
+		go s.watch(context.Background(), *watchEvery)
+	}
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -177,6 +193,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /", http.FileServer(http.FS(sub)))
 
 	mux.HandleFunc("GET /api/state", s.handleState)
+	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("POST /api/settings", s.handleSaveSettings)
 
 	mux.HandleFunc("POST /api/signals/{id}/send", s.handleSendSignal)
@@ -408,12 +425,17 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSendSignal(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.cloud.SendSignal(r.Context(), id); err != nil {
+	app, sig, ok := s.cloud.findSignal(id)
+	finish := s.history.Begin(app.ID)
+	err := s.cloud.SendSignal(r.Context(), id)
+	finish(HistoryEntry{ApplianceID: app.ID, Appliance: app.Nickname, Kind: "signal",
+		Button: sig.Name, Client: clientName(r), Error: errText(err)})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	resp := map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()}
-	if app, sig, ok := s.cloud.findSignal(id); ok {
+	if ok {
 		resp["applianceId"] = app.ID
 		resp["power"] = s.notePower(app.ID, func(prev string) string { return signalGuess(app, sig, prev) })
 	}
@@ -429,7 +451,12 @@ func (s *Server) handleButtonKind(w http.ResponseWriter, r *http.Request, kind s
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.cloud.SendButton(r.Context(), kind, id, body.Button); err != nil {
+	app, _ := s.cloud.findAppliance(id)
+	finish := s.history.Begin(id)
+	err := s.cloud.SendButton(r.Context(), kind, id, body.Button)
+	finish(HistoryEntry{ApplianceID: id, Appliance: app.Nickname, Kind: kind,
+		Button: body.Button, Client: clientName(r), Error: errText(err)})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -455,7 +482,17 @@ func (s *Server) handleAircon(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "リクエストが不正です"})
 		return
 	}
-	settings, err := s.cloud.SetAircon(r.Context(), r.PathValue("id"), patch)
+	id := r.PathValue("id")
+	finish := s.history.Begin(id)
+	settings, err := s.cloud.SetAircon(r.Context(), id, patch)
+	app, _ := s.cloud.findAppliance(id)
+	e := HistoryEntry{ApplianceID: id, Appliance: app.Nickname, Kind: "aircon",
+		Client: clientName(r), Error: errText(err)}
+	if err == nil {
+		after := airconState(settings)
+		e.After = &after
+	}
+	finish(e)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -524,9 +561,10 @@ func (s *Server) handleLocalSave(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLocalSend(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var ir json.RawMessage
+	var name string
 	for _, sig := range s.cfg.Snapshot().LocalSignals {
 		if sig.ID == id {
-			ir = sig.IR
+			ir, name = sig.IR, sig.Name
 			break
 		}
 	}
@@ -534,7 +572,11 @@ func (s *Server) handleLocalSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "信号が見つかりません"})
 		return
 	}
-	if err := s.local.Send(r.Context(), ir); err != nil {
+	finish := s.history.Begin("")
+	err := s.local.Send(r.Context(), ir)
+	finish(HistoryEntry{Appliance: "ローカル送信", Kind: "local", Button: name,
+		Client: clientName(r), Error: errText(err)})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
