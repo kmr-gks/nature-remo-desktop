@@ -246,8 +246,9 @@ func (h *History) Observe(list []Appliance, started time.Time) {
 			continue
 		}
 		// A list that overlaps a panel operation may show the state from
-		// before or after it; leave it to the next check.
-		if h.busy[a.ID] > 0 || h.finished[a.ID].After(started) {
+		// before or after it; leave it to the next check. The same instant
+		// counts as overlapping: the Windows clock ticks coarsely.
+		if h.busy[a.ID] > 0 || !h.finished[a.ID].Before(started) {
 			continue
 		}
 		prev, known := h.seen[a.ID]

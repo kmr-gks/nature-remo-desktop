@@ -9,6 +9,21 @@ import (
 	"time"
 )
 
+// Longer than one step of the Windows clock (about 16 ms).
+const clockTick = 40 * time.Millisecond
+
+func TestObserveSameInstantAsPanelOperation(t *testing.T) {
+	h := OpenHistory(t.TempDir())
+	base := time.Now().Add(-time.Hour)
+	h.Observe(acList("power-off", "warm", "20", base), time.Now())
+	after := observeOne(acList("", "warm", "20", time.Now()))
+	h.Begin("ac")(HistoryEntry{ApplianceID: "ac", Kind: "aircon", After: &after})
+	h.Observe(acList("power-off", "warm", "20", base), h.finished["ac"])
+	if n := count(h, sourceExternal); n != 0 {
+		t.Errorf("a list requested the instant our operation ended counted as external")
+	}
+}
+
 func acList(button, mode, temp string, at time.Time) []Appliance {
 	return []Appliance{{ID: "ac", Nickname: "エアコン", Type: "AC", Settings: &AirconSettings{
 		Button: button, Mode: mode, Temp: temp, UpdatedAt: at.UTC().Format(time.RFC3339)}}}
@@ -94,7 +109,7 @@ func TestPanelOperationIsNotExternal(t *testing.T) {
 	finish(HistoryEntry{ApplianceID: "ac", Kind: "aircon", After: &after})
 	h.Observe(acList("power-off", "warm", "20", base), fetchStarted) // late, old answer
 
-	time.Sleep(2 * time.Millisecond)
+	time.Sleep(clockTick)
 	h.Observe(acList("", "warm", "21", now), time.Now())
 	// Nature may stamp it slightly differently in the list.
 	h.Observe(acList("", "warm", "21", now.Add(2*time.Second)), time.Now())
@@ -122,7 +137,7 @@ func TestObserveTVInput(t *testing.T) {
 	h := OpenHistory(t.TempDir())
 	h.Observe(tvList("t"), time.Now())
 	h.Begin("tv")(HistoryEntry{ApplianceID: "tv", Kind: "tv", Button: "input-bs"})
-	time.Sleep(2 * time.Millisecond)
+	time.Sleep(clockTick)
 	h.Observe(tvList("bs"), time.Now())
 	if n := count(h, sourceExternal); n != 0 {
 		t.Fatalf("our own input change counted as external")
