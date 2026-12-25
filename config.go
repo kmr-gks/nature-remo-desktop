@@ -34,7 +34,7 @@ type Settings struct {
 	RemoLocalHost string        `json:"remoLocalHost"`
 	LocalSignals  []LocalSignal `json:"localSignals"`
 	// PowerGuess is "on" / "off" by appliance ID for appliances whose state
-	// the API does not report (TVs, learned remotes); see power.go.
+	// the API does not report (learned remotes); see power.go.
 	PowerGuess map[string]string `json:"powerGuess,omitempty"`
 }
 

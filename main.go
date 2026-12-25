@@ -325,7 +325,7 @@ type stateResponse struct {
 	Appliances    []Appliance   `json:"appliances"`
 	LocalSignals  []LocalSignal `json:"localSignals"`
 	RateLimit     RateLimit     `json:"rateLimit"`
-	// PowerGuess is the panel's own on/off guess for TVs and learned
+	// PowerGuess is the panel's own on/off guess for learned
 	// remotes, which the API reports nothing about (see power.go).
 	PowerGuess map[string]string `json:"powerGuess"`
 	// Stale means the list could not be refreshed and is a fallback copy.
@@ -437,7 +437,9 @@ func (s *Server) handleSendSignal(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()}
 	if ok {
 		resp["applianceId"] = app.ID
-		resp["power"] = s.notePower(app.ID, func(prev string) string { return signalGuess(app, sig, prev) })
+		if app.Type != "TV" {
+			resp["power"] = s.notePower(app.ID, func(prev string) string { return signalGuess(sig, prev) })
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -460,12 +462,7 @@ func (s *Server) handleButtonKind(w http.ResponseWriter, r *http.Request, kind s
 		writeErr(w, err)
 		return
 	}
-	resp := map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()}
-	// Preset lights report their own state; only the TV needs a guess.
-	if kind == "tv" {
-		resp["power"] = s.notePower(id, func(prev string) string { return tvGuess(body.Button, prev) })
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rateLimit": s.cloud.RateLimit()})
 }
 
 func (s *Server) handleLight(w http.ResponseWriter, r *http.Request) {

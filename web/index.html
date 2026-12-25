@@ -24,7 +24,6 @@
     --warn-bg: #fef3c7;
     --cool: #2563eb; --warm: #ea580c; --dry: #0d9488; --blow: #64748b; --auto: #7c3aed;
     --lamp: #b45309; --lamp-bg: #fef3c7;
-    --tv: #0891b2;
     --radius: 12px;
     --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 12px rgba(0,0,0,.04);
   }
@@ -103,7 +102,7 @@
     font-weight: 500;
   }
   .pill.on { background: var(--on-bg); color: var(--on); border-color: transparent; }
-  /* A guessed state (TV, learned remote) can be tapped to set it right. */
+  /* A guessed state (learned remote) can be tapped to set it right. */
   button.pill { padding: 2px 7px; font-size: 11px; line-height: 1.5; border-radius: 999px; }
 
   /* Uniform button cells beat flex-grow here: the last row of a wrapped flex
@@ -206,11 +205,9 @@
   .card.ac[data-mode="auto"] { --mode: var(--auto); }
   .card.ac:not(.off) { border-top: 3px solid var(--mode); }
 
-  /* Lights and TVs take a colour while on, like a running aircon. */
+  /* Lights take a colour while on, like a running aircon. */
   .card.lamp-on { border-top: 3px solid var(--lamp); }
-  .card.tv.on { border-top: 3px solid var(--tv); }
   .card.ir-on { border-top: 3px solid var(--accent); }
-  .card.tv.on button.power { background: var(--tv); color: #fff; border-color: transparent; }
   button.ir-power[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: transparent; }
   button.ir-power.lamp[aria-pressed="true"] { background: var(--lamp-bg); color: var(--lamp); border-color: var(--lamp); }
   .ac-hero { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
@@ -589,7 +586,7 @@ const tvOpen = {
 // a button by name and gets null when the appliance lacks it, so sections
 // shrink to what the model actually has. Callers finish with a catch-all
 // section built from `rest()`, so no button is ever hidden.
-function buttonPanel(card, buttons, labels, icons, press, learned = [], afterLearned = r => r) {
+function buttonPanel(card, buttons, labels, icons, press, learned = []) {
   const avail = new Set(buttons.map(b => b.name));
   const used = new Set();
   const pool = learned.slice();
@@ -613,7 +610,7 @@ function buttonPanel(card, buttons, labels, icons, press, learned = [], afterLea
     else if (icons[name]) b.innerHTML = icon(icons[name]);
     else b.textContent = text;
     b.addEventListener("click", action(b, async () => {
-      const r = await (sig ? sendSignal(sig).then(afterLearned) : press(name));
+      const r = await (sig ? sendSignal(sig) : press(name));
       opts.after && opts.after();
       return r;
     }));
@@ -653,12 +650,12 @@ const sendSignal = sig => api(`/api/signals/${sig.id}/send`, {});
 
 // Buttons the user taught Remo by hand. Preset appliances (TV, light, aircon)
 // can carry these too, e.g. to cover a key the preset gets wrong.
-function learnedSection(card, signals, after = r => r) {
+function learnedSection(card, signals) {
   if (!signals || !signals.length) return;
   const row = el("div", { class: "grid ir" });
   for (const sig of signals) {
     const b = el("button", { text: sig.name, title: sig.name });
-    b.addEventListener("click", action(b, () => sendSignal(sig).then(after)));
+    b.addEventListener("click", action(b, () => sendSignal(sig)));
     row.appendChild(b);
   }
   card.appendChild(el("div", { class: "sec" }, [el("div", { class: "sec-label", text: "学習したボタン" }), row]));
@@ -673,7 +670,7 @@ const LEARNED_ALIASES = {
 };
 const normName = t => t.normalize("NFKC").trim().toLowerCase().replace(/[\s_-]+/g, "");
 
-// --- On/off for TVs and learned remotes ------------------------------------
+// --- On/off for learned remotes --------------------------------------------
 // The API says nothing about these, so the server keeps a guess from the
 // buttons pressed here (see power.go) and press responses carry it back.
 const guessedPower = id => (state && state.powerGuess && state.powerGuess[id]) || "";
@@ -762,20 +759,14 @@ function renderLight(a) {
 function renderTV(a) {
   const st = a.tv && a.tv.state;
   const input = st && st.input ? (INPUT_LABELS[st.input] || st.input.toUpperCase()) : "";
-  const isOn = guessedPower(a.id) === "on";
-  const card = cardShell(a.nickname, "テレビ", guessPill(a, input ? `オン · ${input}` : "オン", "オフ"));
-  card.classList.add("tv");
-  card.classList.toggle("on", isOn);
+  const card = cardShell(a.nickname, "テレビ", input ? { text: input } : null);
 
-  // Learned buttons standing in for preset ones go through sendSignal; both
-  // kinds of press bring back the server's on/off guess.
-  const afterPress = r => { if (rememberPower(a.id, r)) rerender(a); return r; };
   const p = buttonPanel(card, (a.tv && a.tv.buttons) || [], TV_LABELS, TV_ICONS,
-    name => api(`/api/appliances/${a.id}/tv`, { button: name }).then(afterPress), a.signals || [], afterPress);
+    name => api(`/api/appliances/${a.id}/tv`, { button: name }), a.signals || []);
   const { avail, btn, box, first, section, folded } = p;
 
   section(null, box("btn-row", [
-    btn("power", { class: "power", pressed: isOn }),
+    btn("power", { class: "power" }),
     first("select-input-src", "input", "source"),
     btn("mute"),
   ]));
@@ -824,7 +815,7 @@ function renderTV(a) {
 
   // Build その他 first: it is the last place a learned override can match.
   const more = box("grid", p.rest());
-  learnedSection(card, p.unmatched(), afterPress);
+  learnedSection(card, p.unmatched());
   folded("more", "その他", more);
 
   return card;
