@@ -6,16 +6,17 @@ import (
 	"strings"
 )
 
-// The Nature API reports no power state for TVs or for appliances taught by
-// hand (learned signals), and a Remo nano has no sensor that could tell. So
-// for those the panel keeps its own guess, kept in the config so every
+// The Nature API reports no power state for appliances taught by hand (learned
+// signals), and a Remo nano has no sensor that could tell. So for those the
+// panel keeps its own guess, kept in the config so every
 // device sees the same one, and updated from the buttons pressed here.
 //
 // It is only a guess: their power buttons toggle, so a press on the physical
 // remote or in the Nature app makes it drift. Tapping the state on the card
 // sets it right (POST /api/appliances/{id}/power).
 //
-// Aircon and preset lights are not guessed; the API knows their state.
+// Aircon and preset lights are not guessed; the API knows their state. Nor are
+// TVs, though the API does not know theirs: their state is simply not shown.
 
 const (
 	powerOn  = "on"
@@ -29,16 +30,6 @@ func togglePower(prev string) string {
 	return powerOn
 }
 
-// tvGuess maps a preset TV button to the state after pressing it. Only the
-// power button counts: some TVs (this house's FUNAI among them) ignore the
-// broadcast and channel buttons while off, so those say nothing.
-func tvGuess(button, prev string) string {
-	if button == "power" {
-		return togglePower(prev)
-	}
-	return prev
-}
-
 var (
 	// Learned-signal names are free text, so these are matched loosely.
 	powerName = regexp.MustCompile(`(?i)^(電源|power|on/?off|電源\s*(入|切|オン|オフ)?)$`)
@@ -49,21 +40,13 @@ var (
 )
 
 // signalGuess maps a learned signal to the state after sending it.
-func signalGuess(app Appliance, sig Signal, prev string) string {
+func signalGuess(sig Signal, prev string) string {
 	name := strings.TrimSpace(sig.Name)
 	switch {
 	case timerName.MatchString(name):
 		return prev
 	case offName.MatchString(name):
 		return powerOff
-	case app.Type == "TV":
-		// As with the preset buttons, only power changes a TV's state. Go by
-		// the name alone: the Nature app gives learned TV buttons such as
-		// "BS" the power icon too.
-		if powerName.MatchString(name) {
-			return togglePower(prev)
-		}
-		return prev
 	case sig.Image == "ico_io" || powerName.MatchString(name):
 		if strings.Contains(name, "入") || strings.HasSuffix(name, "オン") {
 			return powerOn
